@@ -13,25 +13,6 @@ on:
         required: false
         default: false
         type: boolean
-      channel:
-        description: 'OTA channel of this build. It is written into the ROM (ro.recore.ota.channel) and used by publish_ota.'
-        required: true
-        default: 'test'
-        type: choice
-        options:
-          - test
-          - beta
-          - release
-      publish_ota:
-        description: 'Publish the zip to the public OTA repo (GitHub release) and update the feed of this channel'
-        required: false
-        default: false
-        type: boolean
-      changelog:
-        description: 'Changelog shown by the updater (empty = a default line)'
-        required: false
-        default: ''
-        type: string
       test_build:
         description: 'TEST build (uploads to the test Gofile folder, zip name gets a _TEST suffix)'
         required: false
@@ -172,10 +153,6 @@ jobs:
           DEVICE: ${{ matrix.device }}
           TEST_BUILD: ${{ inputs.test_build }}
           TEST_VARIANT: ${{ inputs.test_variant }}
-          RECORE_CHANNEL: ${{ inputs.channel }}
-          RECORE_BUILD_NUMBER: ${{ github.run_number }}
-          RECORE_DEVICE: ${{ matrix.device }}
-          RECORE_OTA_REPO: ${{ vars.OTA_REPO }}
         run: |
           set -euo pipefail
           if [[ ! "$DEVICE" =~ ^[A-Za-z0-9_-]+$ ]]; then
@@ -211,7 +188,7 @@ jobs:
             mv "$SRC" "objectives/$DEVICE/_active_test"
           fi
 
-          sudo --preserve-env=RECORE_CHANNEL,RECORE_BUILD_NUMBER,RECORE_DEVICE,RECORE_OTA_REPO bash build.sh --build "$DEVICE"
+          sudo bash build.sh --build "$DEVICE"
 
       # Test scripts may write files to /tmp/test_artifacts (older ones used /tmp/bt_diag
       # or /tmp/lockstar_diag). Everything found there is attached to the run.
@@ -225,82 +202,6 @@ jobs:
             /tmp/bt_diag
             /tmp/lockstar_diag
           if-no-files-found: ignore
-
-      # Publishes the OTA to a PUBLIC repo (the updater app needs plain download links). The full ROM zip is far
-      # over GitHub's 2 GiB limit, so it is NOT published; only a small delta zip (the changes since the previous
-      # build of this device and channel) and the chunk index of this build's super.img are. The first build of a
-      # channel only publishes the index (the baseline); phones flash its full zip once. Needs the repository
-      # variable OTA_REPO (owner/name) and the secret OTA_REPO_TOKEN. Diagnostic test builds are never published.
-      - name: Set up Go (OTA delta tool)
-        if: inputs.publish_ota == true && (inputs.test_build != true || inputs.test_variant == 'none')
-        uses: actions/setup-go@v5
-        with:
-          go-version: '1.22'
-
-      - name: Publish OTA (delta zip, index and feed)
-        if: inputs.publish_ota == true && (inputs.test_build != true || inputs.test_variant == 'none')
-        env:
-          OTA_REPO: ${{ vars.OTA_REPO }}
-          GH_TOKEN: ${{ secrets.OTA_REPO_TOKEN }}
-          DEVICE: ${{ matrix.device }}
-          CHANNEL: ${{ inputs.channel }}
-          BUILD: ${{ github.run_number }}
-          CHANGELOG: ${{ inputs.changelog }}
-        run: |
-          set -euo pipefail
-          : "${OTA_REPO:?Set the repository variable OTA_REPO to the public OTA repo, for example yourname/ReCoreUI-OTA}"
-          : "${GH_TOKEN:?Add the secret OTA_REPO_TOKEN (fine-grained token with Contents: read and write on the OTA repo)}"
-
-          # The disk-cleanup steps above remove the GitHub CLI, so make sure it is there.
-          if ! command -v gh > /dev/null 2>&1; then
-            sudo apt-get update -qq || true
-            sudo apt-get install -y -qq gh || true
-          fi
-          if ! command -v gh > /dev/null 2>&1; then
-            URL=$(curl -fsSL https://api.github.com/repos/cli/cli/releases/latest | jq -r '.assets[] | select(.name | endswith("linux_amd64.tar.gz")) | .browser_download_url' | head -n 1)
-            [ -n "$URL" ] || { echo "Could not find a GitHub CLI download"; exit 1; }
-            curl -fsSL "$URL" -o /tmp/gh.tar.gz
-            sudo tar -xzf /tmp/gh.tar.gz -C /usr/local --strip-components=1
-          fi
-          gh --version
-
-          ROM_FILE=$(find out -type f -name "*_signed.zip" | head -n 1)
-          if [ -z "$ROM_FILE" ]; then
-            ROM_FILE=$(find out -type f -name "*.zip" | head -n 1)
-          fi
-          [ -n "$ROM_FILE" ] || { echo "No ROM zip found"; exit 1; }
-
-          LOG_TEXT="${CHANGELOG:-}"
-          [ -n "$LOG_TEXT" ] || LOG_TEXT="Build ${BUILD} (${CHANNEL})"
-
-          bash tools/ota/make-delta.sh "$ROM_FILE" "$DEVICE" "$CHANNEL" "$BUILD" "$OTA_REPO" "$LOG_TEXT" ota_out
-
-          TAG="${DEVICE}-${CHANNEL}-${BUILD}"
-          ASSETS=(ota_out/super.idx)
-          shopt -s nullglob
-          for z in ota_out/ReCore-OTA_*.zip; do ASSETS+=("$z"); done
-          shopt -u nullglob
-
-          {
-            echo "$LOG_TEXT"
-            echo
-            echo "type: $(jq -r .type ota_out/feed.json), super sha256: $(jq -r .super_sha256 ota_out/feed.json)"
-          } > notes.md
-
-          PRE=()
-          if [ "$CHANNEL" != "release" ]; then PRE=(--prerelease); fi
-          gh release create "$TAG" "${ASSETS[@]}" --repo "$OTA_REPO" --title "${DEVICE} ${CHANNEL} ${BUILD}" --notes-file notes.md "${PRE[@]}"
-
-          # Rolling release "feed" holds one JSON per device and channel, so the feed URL never changes.
-          FEED="${DEVICE}-${CHANNEL}.json"
-          cp ota_out/feed.json "$FEED"
-          if ! gh release view feed --repo "$OTA_REPO" > /dev/null 2>&1; then
-            gh release create feed --repo "$OTA_REPO" --title "OTA feed" --notes "Rolling update feed. Do not delete." --prerelease
-          fi
-          gh release upload feed "$FEED" --repo "$OTA_REPO" --clobber
-
-          echo "Published $TAG"
-          echo "Feed: https://github.com/${OTA_REPO}/releases/download/feed/${FEED}"
 
       - name: Upload ROM to Gofile
         if: inputs.upload_cloud == true
