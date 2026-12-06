@@ -9,12 +9,12 @@ on:
         required: true
         default: 'a14x'
       upload_cloud:
-        description: 'Upload ROM to cloud (GoFile)'
+        description: 'Upload ROM to Hugging Face dataset'
         required: false
         default: false
         type: boolean
       test_build:
-        description: 'TEST build (uploads to the test Gofile folder, zip name gets a _TEST suffix)'
+        description: 'TEST build (uploads under tests/ in the dataset, zip name gets a _TEST suffix)'
         required: false
         default: false
         type: boolean
@@ -203,17 +203,22 @@ jobs:
             /tmp/lockstar_diag
           if-no-files-found: ignore
 
-      - name: Upload ROM to Gofile
+      - name: Upload ROM to Hugging Face
         if: inputs.upload_cloud == true
         env:
-          GOFILE_TOKEN: ${{ secrets.GOFILE_TOKEN }}
-          GOFILE_FOLDER_ID: ${{ secrets.GOFILE_FOLDER_ID }}
-          GOFILE_TEST_FOLDER_ID: ${{ secrets.GOFILE_TEST_FOLDER_ID }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          HF_REPO: Abhinav2654/RecoreUI-Revamp
+          DEVICE: ${{ matrix.device }}
           TEST_BUILD: ${{ inputs.test_build }}
           TEST_VARIANT: ${{ inputs.test_variant }}
           RUN_NUMBER: ${{ github.run_number }}
         run: |
           set -euo pipefail
+
+          if [ -z "${HF_TOKEN:-}" ]; then
+            echo "HF_TOKEN secret is not set"
+            exit 1
+          fi
 
           echo "Searching for ROM zip..."
           ROM_FILE=$(find out -type f -name "*_signed.zip" | head -n 1)
@@ -225,46 +230,47 @@ jobs:
             exit 1
           fi
 
-          # Test builds go to a separate Gofile folder and never touch the release folder.
+          # Test builds go under tests/, releases under releases/, so they never mix.
           if [[ "$TEST_BUILD" == "true" ]]; then
-            if [ -z "${GOFILE_TEST_FOLDER_ID:-}" ]; then
-              echo "GOFILE_TEST_FOLDER_ID secret is not set - refusing to upload a test build to the release folder"
-              exit 1
-            fi
-            UPLOAD_FOLDER_ID="$GOFILE_TEST_FOLDER_ID"
             TEST_ROM_FILE="${ROM_FILE%.zip}_TEST-${TEST_VARIANT}-${RUN_NUMBER}.zip"
             mv "$ROM_FILE" "$TEST_ROM_FILE"
             ROM_FILE="$TEST_ROM_FILE"
+            PREFIX="tests/$DEVICE"
           else
-            UPLOAD_FOLDER_ID="$GOFILE_FOLDER_ID"
+            PREFIX="releases/$DEVICE"
           fi
+
+          NAME="$(basename "$ROM_FILE")"
+          PATH_IN_REPO="$PREFIX/$NAME"
 
           echo "Found ROM: $ROM_FILE"
           ls -lh "$ROM_FILE"
           sha256sum "$ROM_FILE"
 
-          SERVER=$(curl -sS --fail-with-body --retry 3 https://api.gofile.io/servers | jq -r '.data.servers[0].name')
-          if [ -z "$SERVER" ] || [ "$SERVER" = "null" ]; then
-            echo "Could not get a Gofile server"
-            exit 1
-          fi
+          pip install -q --upgrade huggingface_hub
 
-          RESPONSE=$(curl -sS --fail-with-body --retry 3 \
-            -H "Authorization: Bearer $GOFILE_TOKEN" \
-            -F "file=@$ROM_FILE" \
-            -F "folderId=$UPLOAD_FOLDER_ID" \
-            "https://$SERVER.gofile.io/uploadFile")
+          export ROM_FILE PATH_IN_REPO
+          python3 - <<'PY'
+          import os
+          from huggingface_hub import HfApi
 
-          STATUS=$(echo "$RESPONSE" | jq -r '.status')
-          if [ "$STATUS" != "ok" ]; then
-            echo "Upload failed:"
-            echo "$RESPONSE"
-            exit 1
-          fi
+          api = HfApi(token=os.environ["HF_TOKEN"])
+          repo = os.environ["HF_REPO"]
+          api.upload_file(
+              path_or_fileobj=os.environ["ROM_FILE"],
+              path_in_repo=os.environ["PATH_IN_REPO"],
+              repo_id=repo,
+              repo_type="dataset",
+              commit_message=f"Add {os.environ['PATH_IN_REPO']} (run {os.environ['RUN_NUMBER']})",
+          )
+          PY
 
-          DOWNLOAD_LINK=$(echo "$RESPONSE" | jq -r '.data.downloadPage')
-
+          URL="https://huggingface.co/datasets/$HF_REPO/resolve/main/$PATH_IN_REPO"
           echo "=============================="
           echo "Upload Successful!"
-          echo "Download Link: $DOWNLOAD_LINK"
+          echo "Download Link: $URL"
           echo "=============================="
+          {
+            echo "### Uploaded ($DEVICE)"
+            echo "$URL"
+          } >> "$GITHUB_STEP_SUMMARY"
