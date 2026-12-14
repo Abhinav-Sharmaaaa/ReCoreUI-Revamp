@@ -7,5 +7,5 @@ mkdir -p "$DIROUT" && cp -f "$SCRPATH/img/vendor_boot.img" "$SCRPATH/img/boot.im
 
 # xhci-exynos.ko in vendor_boot dereferences NULL when the (USB 2.0 only) SoC enters host mode, which
 # panics the phone as soon as any USB OTG device (e.g. USB-C earphones) is plugged in. Skip the faulty block.
-python3 "$SCRPATH/patch_xhci_exynos.py" "$DIROUT/vendor_boot.img" || \
+python3 "$RECOREUI/tools/patch_xhci_exynos.py" "$DIROUT/vendor_boot.img" || \
     LOG_WARN "xhci-exynos host-mode patch NOT applied (see message above); USB OTG may kernel-panic"
