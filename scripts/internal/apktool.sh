@@ -172,6 +172,19 @@ DECOMPILE()
             [[ "$ITEM" == "$NAME" ]] && IN_LIST="true" && break
         done
 
+        # A patch folder can request resource decoding by holding a ".needs_res" marker, e.g.
+        # recore/<feature>/SecSettings.apk/.needs_res
+        if [[ "$IN_LIST" != "true" ]]; then
+            local _RES_BASE
+            for _RES_BASE in "$PROJECT_DIR" "$OBJECTIVE" "$WORKSPACE/patches"; do
+                [[ -d "$_RES_BASE" ]] || continue
+                if [[ -n "$(find "$_RES_BASE" -path "*/${NAME}/.needs_res" -print -quit 2>/dev/null)" ]]; then
+                    IN_LIST="true"
+                    break
+                fi
+            done
+        fi
+
         if ! GET_FEATURE "DECOMPILE_RES" || [[ "$IN_LIST" != "true" ]]; then
             FLAGS+=("-r")
         fi
