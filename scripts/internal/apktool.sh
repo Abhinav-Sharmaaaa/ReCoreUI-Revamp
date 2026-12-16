@@ -138,9 +138,11 @@ DECOMPILE()
     if [[ "$DEX_MAGIC" == "30343100" ]]; then
 
         # Decompile with --no-src
+        local _DLOG; _DLOG=$(mktemp)
         java -jar "$PREBUILTS/apktool/apktool.jar" d -api "$API" -f -j "$USABLE_THREADS" \
-            -o "$WORK_DIR" -p "$FRAMEWORK_DIR" -t "$SDK" -s "$FILE" > /dev/null 2>&1 || \
-            ERROR_EXIT "Decompile failed"
+            -o "$WORK_DIR" -p "$FRAMEWORK_DIR" -t "$SDK" -s "$FILE" > "$_DLOG" 2>&1 || \
+            { echo "apktool output for $NAME (last 40 lines):"; tail -n 40 "$_DLOG"; rm -f "$_DLOG"; ERROR_EXIT "Decompile failed"; }
+        rm -f "$_DLOG"
 
         # Baksmali each dex parts
         local PART=1
@@ -190,8 +192,10 @@ DECOMPILE()
         fi
 
         # --no-debug-info is equals to baksmali --ac false and other flags and similarly use .locals instead of registers , so we can skip baksmali here.
-        java -jar "$PREBUILTS/apktool/apktool.jar" d --no-debug-info "${FLAGS[@]}" "$FILE" > /dev/null 2>&1 || \
-            ERROR_EXIT "Decompile failed"
+        local _DLOG; _DLOG=$(mktemp)
+        java -jar "$PREBUILTS/apktool/apktool.jar" d --no-debug-info "${FLAGS[@]}" "$FILE" > "$_DLOG" 2>&1 || \
+            { echo "apktool output for $NAME (last 40 lines):"; tail -n 40 "$_DLOG"; rm -f "$_DLOG"; ERROR_EXIT "Decompile failed"; }
+        rm -f "$_DLOG"
 
 
         # Baksmali all DEX files
