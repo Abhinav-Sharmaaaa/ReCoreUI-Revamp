@@ -189,6 +189,10 @@ DECOMPILE()
 
         if ! GET_FEATURE "DECOMPILE_RES" || [[ "$IN_LIST" != "true" ]]; then
             FLAGS+=("-r")
+        else
+            # Resources need this firmware's framework (installed as 1-<sdk>.apk). Without the tag apktool falls
+            # back to its default 1.apk, which fails on newer attrs ("invalid flags in value: 0x00000200").
+            FLAGS+=("-t" "$SDK")
         fi
 
         # --no-debug-info is equals to baksmali --ac false and other flags and similarly use .locals instead of registers , so we can skip baksmali here.
